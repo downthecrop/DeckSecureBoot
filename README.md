@@ -1,3 +1,7 @@
+# New suggested method via BIO upgrade
+
+https://www.stanto.com/steam-deck/unlocking-the-steam-deck-bios-secure-boot-options-higher-tdp-and-amd-cbs-pbs-for-ram-tweaking-with-a-flash/
+
 # Warning (11/14/2025): Deck LCD has Audio Driver issues in Windows under secure boot. Looking into a fix - 
 
 [![](https://github.com/downthecrop/misc/blob/main/branding.png?raw=true)](https://github.com/downthecrop/DeckSecureBoot/releases/latest)
