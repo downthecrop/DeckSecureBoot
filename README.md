@@ -1,4 +1,4 @@
-# New suggested method via BIO upgrade
+# New suggested method via BIO upgrade (Non-SteamOS Bazzite/Windows users)
 
 https://www.stanto.com/steam-deck/unlocking-the-steam-deck-bios-secure-boot-options-higher-tdp-and-amd-cbs-pbs-for-ram-tweaking-with-a-flash/
 
