@@ -73,10 +73,11 @@ parse_kernel_initrd_from_cfg() {
   local cfg="$1"
   [ -f "$cfg" ] || return 1
 
-  local kernel_image initrd_images updated=0
+  local kernel_image initrd_images
 
   kernel_image=$(awk '
     {
+      sub(/^[[:space:]]*steamenv_boot[[:space:]]+/, "")
       cmd = tolower($1)
       if (cmd == "linux" || cmd == "linuxefi") {
         print $2
@@ -85,10 +86,7 @@ parse_kernel_initrd_from_cfg() {
     }
   ' "$cfg" 2>/dev/null || true)
   kernel_image=$(trim_config_value "$kernel_image")
-  if [ -n "$kernel_image" ]; then
-    STEAMOS_KERNEL_IMAGE="$kernel_image"
-    updated=1
-  fi
+  [ -n "$kernel_image" ] || return 1
 
   initrd_images=$(awk '
     {
@@ -102,12 +100,10 @@ parse_kernel_initrd_from_cfg() {
     }
   ' "$cfg" 2>/dev/null || true)
   initrd_images=$(trim_config_value "$initrd_images")
-  if [ -n "$initrd_images" ]; then
-    STEAMOS_INITRD_IMAGES="$initrd_images"
-    updated=1
-  fi
+  [ -n "$initrd_images" ] || return 1
 
-  [ "$updated" -eq 1 ] || return 1
+  STEAMOS_KERNEL_IMAGE="$kernel_image"
+  STEAMOS_INITRD_IMAGES="$initrd_images"
   return 0
 }
 

@@ -7,7 +7,7 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-DECK_SB_VERSION="${DECK_SB_VERSION:-2.0}"
+DECK_SB_VERSION="${DECK_SB_VERSION:-$(<"$SCRIPT_DIR/payload/root/VERSION")}"
 DECK_SB_DEBUG="${DECK_SB_DEBUG:-0}"
 case "${DECK_SB_DEBUG,,}" in
   1|true|yes|on) DECK_SB_DEBUG=1 ;;
@@ -172,10 +172,7 @@ fi
 mkdir -p airootfs
 cp -a "$PAYLOAD_DIR"/. airootfs/
 
-version_escaped=${DECK_SB_VERSION//\\/\\\\}
-version_escaped=${version_escaped//&/\\&}
-version_escaped=${version_escaped//|/\\|}
-sed -i "s|__DECK_SB_VERSION__|$version_escaped|g" airootfs/root/deck-env.sh
+printf '%s\n' "$DECK_SB_VERSION" > airootfs/root/VERSION
 sed -i "s|__DECK_SB_DEBUG__|$DECK_SB_DEBUG|g" airootfs/root/deck-env.sh
 sed -i "s|__DECK_SB_DEBUG__|$DECK_SB_DEBUG|g" airootfs/root/deck-sb-files/deck-sb.cfg.tmpl
 
