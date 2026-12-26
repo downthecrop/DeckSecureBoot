@@ -1,9 +1,6 @@
 #!/bin/bash
 # Common environment values shared across Deck Secure Boot scripts.
-DECK_SB_VERSION_DEFAULT="__DECK_SB_VERSION__"
-case "$DECK_SB_VERSION_DEFAULT" in
-  ""|__DECK_SB_VERSION__) DECK_SB_VERSION_DEFAULT="2.0" ;;
-esac
+DECK_SB_VERSION_DEFAULT=$(<"$(dirname "${BASH_SOURCE[0]}")/VERSION")
 : "${DECK_SB_VERSION:=$DECK_SB_VERSION_DEFAULT}"
 
 DECK_SB_DEBUG_DEFAULT="__DECK_SB_DEBUG__"
@@ -73,10 +70,20 @@ sbctl_sign_capture() {
     return 0
   fi
 
-  if SBCTL_RAW_OUTPUT=$(sbctl sign -s "$target" 2>&1); then
+  local root="${target%/boot/*}" original_ro=""
+  if [[ "${target,,}" == */boot/vmlinuz* ]] && is_steamos_tree "$root" &&
+     grep -qxE 'ID=(steamos|"steamos")' "$root/etc/os-release" &&
+     ! prepare_steamos_root_for_write "$root" original_ro >/dev/null; then
+    SBCTL_STATUS=1
+    SBCTL_RAW_OUTPUT="Unable to make $root writable."
+  elif SBCTL_RAW_OUTPUT=$(sbctl sign -s "$target" 2>&1); then
     SBCTL_STATUS=0
   else
     SBCTL_STATUS=$?
+  fi
+  if [ "$original_ro" = true ] && ! btrfs property set -ts "$root" ro true; then
+    SBCTL_STATUS=1
+    SBCTL_RAW_OUTPUT="Failed to restore read-only protection on $root."
   fi
   return 0
 }
@@ -728,6 +735,10 @@ prepare_steamos_root_for_write() {
   # On SteamOS btrfs, subvolume ro=true can block writes even when mount opts show rw.
   if [ "$fstype" = "btrfs" ] && command -v btrfs >/dev/null 2>&1; then
     ro_state=$(btrfs property get -ts "$rootmp" ro 2>/dev/null | awk -F= '/ro=/{print tolower($2)}' | tr -d '[:space:]')
+    if [ -n "${2:-}" ]; then
+      local -n _original_ro="$2"
+      _original_ro="$ro_state"
+    fi
     if [ "$ro_state" = "true" ]; then
       btrfs property set -ts "$rootmp" ro false >/dev/null 2>&1 || true
     fi

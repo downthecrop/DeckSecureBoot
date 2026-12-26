@@ -6,7 +6,7 @@ https://www.stanto.com/steam-deck/unlocking-the-steam-deck-bios-secure-boot-opti
 
 [![](https://github.com/downthecrop/misc/blob/main/branding.png?raw=true)](https://github.com/downthecrop/DeckSecureBoot/releases/latest)
 # Steam Deck Secure Boot (Deck SB)
-**Status:** Beta 2.0
+**Status:** Beta ([version](payload/root/VERSION))
 
 Arch-based live ISO for Enabling Secure Boot the Steam Deck (LCD and OLED)
 
