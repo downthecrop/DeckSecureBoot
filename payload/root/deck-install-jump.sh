@@ -12,10 +12,6 @@ JUMP_SOURCE="$DECK_SB_FILES_DIR/steamos-jump.signed.efi"
 PNG_SOURCE="$DECK_SB_FILES_DIR/deckpink.png"
 CLOVER_ENTRY_TEMPLATE="$DECK_SB_FILES_DIR/clover-jump-entry.plist"
 DECK_SB_CFG_TEMPLATE="$DECK_SB_FILES_DIR/deck-sb.cfg.tmpl"
-DEFAULT_KERNEL_IMAGE="/boot/vmlinuz-linux-neptune-611"
-DEFAULT_INITRD_IMAGES="/boot/amd-ucode.img /boot/initramfs-linux-neptune-611.img"
-STEAMOS_KERNEL_IMAGE="$DEFAULT_KERNEL_IMAGE"
-STEAMOS_INITRD_IMAGES="$DEFAULT_INITRD_IMAGES"
 BOOT_LABELS=("$NEW_EFI_LABEL" "$OLD_EFI_LABEL")
 
 ISO_MOUNT="${DECK_SB_ISO_MOUNT}"
@@ -70,7 +66,7 @@ read_jump_state() {
 }
 
 parse_kernel_initrd_from_cfg() {
-  local cfg="$1"
+  local cfg="$1" slot="${2:-default}"
   [ -f "$cfg" ] || return 1
 
   local kernel_image initrd_images
@@ -102,8 +98,8 @@ parse_kernel_initrd_from_cfg() {
   initrd_images=$(trim_config_value "$initrd_images")
   [ -n "$initrd_images" ] || return 1
 
-  STEAMOS_KERNEL_IMAGE="$kernel_image"
-  STEAMOS_INITRD_IMAGES="$initrd_images"
+  SLOT_KERNEL[$slot]="$kernel_image"
+  SLOT_INITRD[$slot]="$initrd_images"
   return 0
 }
 
@@ -374,7 +370,7 @@ sign_kernel_on_partuuid() {
     log_debug "sign: $label mount opts after remount: $(findmnt -nr -o OPTIONS -T "$root_mount" 2>/dev/null || true)"
   fi
 
-  local kernel_path="$root_mount$STEAMOS_KERNEL_IMAGE"
+  local kernel_path="$root_mount${SLOT_KERNEL[$label]}"
   log_debug "sign: $label kernel path $kernel_path"
   if [ -f "$kernel_path" ]; then
     log_debug "sign: $label signing $kernel_path"
@@ -508,31 +504,6 @@ sign_steamos_kernels_from_partsets() {
   return 0
 }
 
-update_kernel_initrd_from_grub() {
-  local grub_path="$1"
-  local steamcl_path="$2"
-  local cfg
-
-  cfg=$(find_grub_cfg_for_paths "$grub_path" "$steamcl_path" 2>/dev/null || true)
-  if [ -z "$cfg" ]; then
-    STEAMOS_KERNEL_IMAGE="$DEFAULT_KERNEL_IMAGE"
-    STEAMOS_INITRD_IMAGES="$DEFAULT_INITRD_IMAGES"
-    deck_dialog --msgbox "SteamOS grub.cfg was not found near the selected loader (e.g. steamos/grubx64.efi).\nUsing default kernel/initrd paths instead." 12 80
-    return 1
-  fi
-
-  deck_dialog --infobox "Parsing kernel/initrd settings from $(deck_display_path "$cfg")..." 6 70
-  if parse_kernel_initrd_from_cfg "$cfg"; then
-    deck_dialog --msgbox "Kernel/initrd paths captured from $(deck_display_path "$cfg")." 8 80
-    return 0
-  fi
-
-  STEAMOS_KERNEL_IMAGE="$DEFAULT_KERNEL_IMAGE"
-  STEAMOS_INITRD_IMAGES="$DEFAULT_INITRD_IMAGES"
-  deck_dialog --msgbox "Could not parse kernel/initrd data from $(deck_display_path "$cfg").\nUsing default kernel/initrd paths instead." 12 80
-  return 1
-}
-
 scan_devices() {
   seed_default_search_dirs "SEARCH_DIRS" "ADDED_DIRS" "$ISO_MOUNT"
   deck_dialog --infobox "Scanning disks for SteamOS loaders..." 5 70
@@ -624,8 +595,8 @@ write_cfg_to_custom_dir() {
   fi
 
   local partsets_hint_path="/SteamOS/partsets"
-  local partsets_dir="" esp_root="" partuuid_a="" partuuid_b="" partsets_source=""
-  local partsets_mount=""
+  local partsets_dir="" esp_root="" partsets_source=""
+  local partsets_mount="" slot partuuid rootfs efi kernels initrd
   local partsets_display_path="" partsets_display_source=""
 
   esp_root=$(findmnt -rno TARGET -T "$custom_dir" 2>/dev/null || true)
@@ -680,28 +651,63 @@ write_cfg_to_custom_dir() {
   else
     partsets_display_source="(unknown)"
   fi
-  deck_dialog --msgbox "Partsets detection:\n\nDirectory: ${partsets_display_path}\nDevice: ${partsets_display_source}\nGRUB Path: ${partsets_hint_path}" 12 90
   log_debug "esp root: $esp_root"
-  if [ -n "$partsets_dir" ]; then
-    partuuid_a=$(read_partset_rootfs_partuuid "$partsets_dir/A" 2>/dev/null || true)
-    partuuid_b=$(read_partset_rootfs_partuuid "$partsets_dir/B" 2>/dev/null || true)
+  for slot in A B; do
+    SLOT_KERNEL[$slot]="${SLOT_KERNEL[default]:-}"
+    SLOT_INITRD[$slot]="${SLOT_INITRD[default]:-}"
+    [ -n "$partsets_dir" ] || continue
+    partuuid=$(read_partset_value "$partsets_dir/$slot" efi || true)
+    efi=$(findmnt -rn -S "PARTUUID=$partuuid" -o TARGET | head -n1 || true)
+    [ -n "$efi" ] && parse_kernel_initrd_from_cfg "$efi/EFI/steamos/grub.cfg" "$slot" || true
+    partuuid=$(read_partset_rootfs_partuuid "$partsets_dir/$slot" || true)
+    log_debug "rootfs partuuid: $slot=$partuuid"
+    rootfs=$(findmnt -rn -S "PARTUUID=$partuuid" -o TARGET | head -n1 || true)
+    [ -n "$rootfs" ] || continue
+    [ -d "$rootfs/boot" ] || rootfs=$(locate_steamos_root_within "$rootfs" "$(detect_fstype_for_path "$rootfs")") || continue
+    for initrd in ${SLOT_INITRD[$slot]}; do
+      [ -f "$rootfs$initrd" ] || SLOT_INITRD[$slot]=""
+    done
+    [[ -f "$rootfs${SLOT_KERNEL[$slot]}" && -n "${SLOT_INITRD[$slot]}" ]] && continue
+
+    # A stale grub.cfg is only recoverable when /boot has one matching pair.
+    kernels=("$rootfs"/boot/vmlinuz-*)
+    initrd="/boot/initramfs-${kernels[0]##*/vmlinuz-}.img"
+    if [[ ${#kernels[@]} != 1 || ! -f "${kernels[0]}" || ! -f "$rootfs$initrd" ||
+          ! ${kernels[0]##*/} =~ ^vmlinuz-[[:alnum:]_.+-]+$ ]]; then
+      sb_error "Could not identify a kernel and initramfs for SteamOS $slot. Leaving deck-sb.cfg unchanged."
+      exit 1
+    fi
+    SLOT_KERNEL[$slot]="/boot/${kernels[0]##*/}"
+    SLOT_INITRD[$slot]="$initrd"
+    [ ! -f "$rootfs/boot/amd-ucode.img" ] || SLOT_INITRD[$slot]="/boot/amd-ucode.img $initrd"
+  done
+  if [[ -z "${SLOT_KERNEL[A]}" || -z "${SLOT_KERNEL[B]}" ]]; then
+    sb_error "Could not determine SteamOS kernel paths. Leaving deck-sb.cfg unchanged."
+    exit 1
   fi
-  log_debug "rootfs partuuid: A=${partuuid_a:-missing} B=${partuuid_b:-missing}"
+  deck_dialog --msgbox "Partsets detection:\n\nDirectory: ${partsets_display_path}\nDevice: ${partsets_display_source}\nGRUB Path: ${partsets_hint_path}\n\nA: ${SLOT_KERNEL[A]}\nB: ${SLOT_KERNEL[B]}" 14 90
   log_debug "partsets path hint: ${partsets_hint_path}"
   log_debug "partsets source: ${partsets_source:-missing}"
 
   kernel_block=$(cat <<EOF
+    if [ x\$d_lbl = xB ]; then
+        set d_k="${SLOT_KERNEL[B]}"
+        set d_i="${SLOT_INITRD[B]}"
+    else
+        set d_k="${SLOT_KERNEL[A]}"
+        set d_i="${SLOT_INITRD[A]}"
+    fi
     d_dbg "DeckSB: root=\$root"
-    d_dbg "DeckSB: linux ${STEAMOS_KERNEL_IMAGE} console=tty1 rd.luks=0 rd.lvm=0 rd.md=0 rd.dm=0 rd.systemd.gpt_auto=no log_buf_len=4M amd_iommu=off amdgpu.lockup_timeout=5000,10000,10000,5000 ttm.pages_min=2097152 amdgpu.sched_hw_submission=4 audit=0 fsck.mode=auto fsck.repair=preen fbcon=rotate:1 \$d_kv plymouth.ignore-serial-consoles fbcon=vc:4-6 noresume \$d_ar_r \$d_ar_e \$d_ar_v \$d_ar_h \$d_ar_s"
-    d_dbg "DeckSB: initrd ${STEAMOS_INITRD_IMAGES}"
+    d_dbg "DeckSB: linux \$d_k console=tty1 rd.luks=0 rd.lvm=0 rd.md=0 rd.dm=0 rd.systemd.gpt_auto=no log_buf_len=4M amd_iommu=off amdgpu.lockup_timeout=5000,10000,10000,5000 ttm.pages_min=2097152 amdgpu.sched_hw_submission=4 audit=0 fsck.mode=auto fsck.repair=preen fbcon=rotate:1 \$d_kv plymouth.ignore-serial-consoles fbcon=vc:4-6 noresume \$d_ar_r \$d_ar_e \$d_ar_v \$d_ar_h \$d_ar_s"
+    d_dbg "DeckSB: initrd \$d_i"
     if [ -n "\$root" ]; then
-        if [ -f "(\$root)${STEAMOS_KERNEL_IMAGE}" ]; then
-            d_dbg "DeckSB: kernel ok ${STEAMOS_KERNEL_IMAGE}"
+        if [ -f "(\$root)\$d_k" ]; then
+            d_dbg "DeckSB: kernel ok \$d_k"
         else
-            d_dbg "DeckSB: kernel missing ${STEAMOS_KERNEL_IMAGE}"
+            d_dbg "DeckSB: kernel missing \$d_k"
             ls (\$root)/boot/
         fi
-        for deck_initrd in ${STEAMOS_INITRD_IMAGES}; do
+        for deck_initrd in \$d_i; do
             if [ -f "(\$root)\$deck_initrd" ]; then
                 d_dbg "DeckSB: initrd ok \$deck_initrd"
             else
@@ -711,7 +717,7 @@ write_cfg_to_custom_dir() {
     else
         echo "DeckSB: root not set"
     fi
-    if linux ${STEAMOS_KERNEL_IMAGE} \
+    if linux \$d_k \
         console=tty1 \
         rd.luks=0 rd.lvm=0 rd.md=0 rd.dm=0 \
         rd.systemd.gpt_auto=no \
@@ -729,7 +735,7 @@ write_cfg_to_custom_dir() {
         noresume \
         \$d_ar_r \$d_ar_e \$d_ar_v \$d_ar_h \$d_ar_s; then
         d_dbg "DeckSB: linux command loaded"
-        if initrd ${STEAMOS_INITRD_IMAGES}; then
+        if initrd \$d_i; then
             d_dbg "DeckSB: initrd command loaded"
             d_dbg "DeckSB: executing boot"
             boot
@@ -917,7 +923,7 @@ install_jump_loader() {
     grub_source="$steamcl_source"
   fi
 
-  update_kernel_initrd_from_grub "$grub_path" "$steamcl_path"
+  parse_kernel_initrd_from_cfg "$(find_grub_cfg_for_paths "$grub_path" "$steamcl_path" || true)" || true
 
   if ! ensure_rw_mount "$steamcl_mount"; then
     sb_error "Unable to remount $steamcl_mount writable. Remount it manually and retry." 10 80
@@ -1127,7 +1133,7 @@ main() {
 }
 
 declare -a TEMP_MOUNTS=() SEARCH_DIRS=() BASE_CANDIDATES=() GRUB_CANDIDATES=() KERNEL_CANDIDATES=()
-declare -A ADDED_DIRS=() SEEN_BASE=() SEEN_GRUB=() SEEN_KERNELS=()
+declare -A ADDED_DIRS=() SEEN_BASE=() SEEN_GRUB=() SEEN_KERNELS=() SLOT_KERNEL=() SLOT_INITRD=()
 SELECTED_BASE=""
 SELECTED_GRUB=""
 LAST_INSTALLED_JUMP=""
